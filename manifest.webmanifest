@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "꽁냥 발마사지",
+  "short_name": "꽁냥 발마사지",
+  "description": "기본 20분 1,000원, 5분 연장마다 500원 적립과 날짜별 저축금 내역",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fff7df",
+  "theme_color": "#fff7df",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

@@ -1,0 +1,275 @@
+import { getState, start, warn, extend, special, deposit, totals, BASE_WON, EXTRA_WON } from './massage-core.js';
+
+const $ = id => document.getElementById(id);
+const money = n => n.toLocaleString('ko-KR')+'원';
+const two = n => String(n).padStart(2,'0');
+const stamp = d => [d.getFullYear(), two(d.getMonth()+1), two(d.getDate())].join('-');
+const today = () => stamp(new Date());
+const dateText = day => new Date(day+'T12:00:00').toLocaleDateString('ko-KR',{year:'numeric',month:'long',day:'numeric'});
+const names = {base:'기본 발마사지', extension:'5분 연장', special:'스페셜 서비스', deposit:'입금 차감'};
+const dialog=document.querySelector('dialog'), form=dialog.querySelector('form');
+const {amount,date}=form.elements;
+let state,selected=today(),kind,toastId,wakeLock,requesting=false;
+let lastClock='',lastDay=today(),activeSpeech;
+
+function toast(s) {
+  clearTimeout(toastId);
+  $('toast').textContent=s;
+  toastId=setTimeout(()=>$('toast').textContent='',2600);
+}
+function showError(e) {
+  if(dialog.open) $('feedback').textContent=e.message;
+  else {
+    $('error').hidden=false;
+    $('error').textContent=e.message;
+  }
+}
+function attempt(f) {
+  try { f(); }
+  catch(e) { showError(e); }
+}
+const warning='30초 후에 종료됩니다';
+function announce(prime=false) {
+  const fail=()=>{if(!prime) toast('한국어 음성과 기기 소리 설정을 확인해 주세요.');};
+  try {
+    const synth=window.speechSynthesis;
+    if(!synth) return fail();
+    synth.cancel();
+    const utterance=new SpeechSynthesisUtterance(prime?' ':warning);
+    const voice=synth.getVoices().find(v=>v.localService&&/^ko\b/i.test(v.lang));
+    if(voice) utterance.voice=voice;
+    utterance.lang='ko-KR';
+    utterance.volume=prime?0:1;
+    utterance.onerror=event=>{if(!['canceled','interrupted'].includes(event.error)) fail();};
+    activeSpeech=utterance;
+    synth.speak(activeSpeech);
+  } catch {fail();}
+}
+$('voice').onclick=()=>announce();
+
+function running() { return state?.session?.endsAt>Date.now(); }
+async function manageScreen(){
+  if(!running()||document.hidden){
+    const old=wakeLock;
+    wakeLock=null;
+    if(old) await old.release().catch(()=>{});
+    return;
+  }
+  if(!navigator.wakeLock || wakeLock || requesting) return;
+  requesting=true;
+  try {
+    const lock=await navigator.wakeLock.request('screen');
+    if(!running()||document.hidden) { await lock.release(); return; }
+    wakeLock=lock;
+    lock.addEventListener('release',()=>{if(wakeLock===lock) wakeLock=null;});
+  } catch { /* Screen wake locks are optional and require a visible document. */ }
+  finally { requesting=false; }
+}
+
+function tick() {
+  if(!state) return;
+  if(today()!==lastDay){
+    if(selected===lastDay) selected=today();
+    lastDay=today();
+    ledger();
+  }
+  const s=state.session;
+  const ms=s ? Math.max(0,s.endsAt-Date.now()) : 1200000;
+  const seconds=Math.ceil(ms/1000);
+  const active=!!s&&ms>0,urgent=active&&ms<=30000;
+  const key=[seconds,s?.id,s?.extensions].join('/');
+  if(key===lastClock) return;
+  lastClock=key;
+  const remaining=two(Math.floor(seconds/60))+':'+two(seconds%60);
+  $('time').textContent=remaining;
+  $('time').style.fontSize=seconds>=60000?'clamp(33px,11vw,54px)':seconds>=6000?'clamp(44px,14vw,62px)':'';
+  $('start').hidden=active;
+  $('extend').hidden=!active;
+  $('ongoing').hidden=!active;
+  $('ongoing').textContent='남은 시간 '+remaining;
+  $('start').querySelector('span').textContent=s?'다시 시작 · '+money(BASE_WON):'시작';
+  $('progress').style.width=(s?Math.min(100,100*ms/(s.endsAt-s.startedAt)):100)+'%';
+  const count=s?.extensions??0;
+  $('count').textContent='연장 '+count+'회';
+  $('clock').classList.toggle('urgent',urgent);
+  $('status').textContent=!s?'기본 20분 · '+money(BASE_WON):!active?'마사지 종료':urgent?'곧 종료돼요':'마사지 중';
+  $('timing').textContent=!s?'5분 연장할 때마다 500원씩 적립돼요.':
+    !active?'총 '+(20+5*count)+'분 동안 함께했어요.':
+    urgent?'지금도 5분 연장할 수 있어요.':'종료 30초 전에 음성으로 알려드려요.';
+  if(urgent&&!s.warned) {
+    if(warn()) {
+      announce();
+      toast(warning);
+    }
+    s.warned=true;
+  }
+  if(!active&&wakeLock) manageScreen();
+}
+
+function ledger() {
+  const overall=totals(state.transactions);
+  $('balance').textContent=$('remaining').textContent=money(overall.balance);
+  $('totalEarned').textContent=money(overall.earned);
+  $('totalPaid').textContent=money(overall.paid);
+  $('chosen').value=selected;
+  $('dayLabel').textContent=dateText(selected);
+  const list=state.transactions.filter(t=>stamp(new Date(t.at))===selected).reverse().sort((a,b)=>b.at-a.at);
+  const day=totals(list);
+  $('daily').innerHTML='<div class="daySum"><span>적립 <b>'+money(day.earned)+'</b></span><span>입금 <b>'+money(day.paid)+'</b></span></div>'+
+    (list.length?list.map(t=>{
+      const d=new Date(t.at),minus=t.type==='deposit';
+      return '<div class="tx"><time>'+two(d.getHours())+':'+two(d.getMinutes())+'</time><span>'+names[t.type]+'</span><strong class="'+t.type+'">'+(minus?'-':'+')+money(t.amount)+'</strong></div>';
+    }).join(''):'<p class="blank">이날은 거래내역이 없습니다</p>');
+}
+function refresh(next=getState()) {
+  state=next;
+  // 이전 버전에서 시작된 무료 회차에는 기본 적립 내역이 없다.
+  const charges=state.transactions.filter(t=>t.sessionId===state.session?.id &&
+    (t.type==='base'||t.type==='extension'));
+  $('earned').textContent='이번 회차 적립 '+money(totals(charges).earned);
+  $('error').hidden=true;
+  lastClock='';
+  ledger();
+  tick();
+  manageScreen();
+  if(dialog.open) preview();
+}
+function tab(book){
+  $('home').hidden=book;
+  $('book').hidden=!book;
+  $(book?'ledgerTab':'timerTab').setAttribute('aria-current','page');
+  $(book?'timerTab':'ledgerTab').removeAttribute('aria-current');
+  window.scrollTo(0,0);
+  attempt(()=>refresh());
+}
+$('timerTab').onclick=$('ongoing').onclick=()=>tab(false);
+$('ledgerTab').onclick=$('ledger').onclick=()=>tab(true);
+$('start').onclick=()=>attempt(()=>{
+  refresh(start());
+  toast('기본 발마사지 · '+money(BASE_WON)+' 적립');
+  announce(true);
+});
+$('extend').onclick=()=>attempt(()=>{
+  refresh(extend());
+  window.speechSynthesis?.cancel();
+  toast('5분 연장 · '+money(EXTRA_WON)+' 적립');
+});
+function choose(value) {
+  if(value>='1900-01-01'&&value<='9999-12-31') selected=value;
+  if(state) ledger();
+}
+function moveDay(by) {
+  const d=new Date(selected+'T12:00:00');
+  d.setDate(d.getDate()+by);
+  choose(stamp(d));
+}
+$('prevDay').onclick=()=>moveDay(-1);
+$('nextDay').onclick=()=>moveDay(1);
+$('today').onclick=()=>choose(today());
+$('chosen').onchange=e=>choose(e.target.value);
+
+const readAmount=()=>/^\d+$/.test(amount.value.replaceAll(',','')) ? Number(amount.value.replaceAll(',','')):0;
+function preview() {
+  const n=readAmount();
+  const after=totals(state.transactions).balance+(kind==='deposit'?-n:n);
+  $('after').textContent=money(after);
+  $('feedback').textContent=kind==='deposit'&&after<0?'받을 잔액을 초과해요. 금액을 다시 확인해 주세요.':'';
+}
+function openForm(type) {
+  if(!state) return;
+  kind=type;
+  const received=type==='deposit';
+  $('heading').textContent=received?'입금 처리':'스페셜 서비스';
+  $('detail').textContent=received?'실제로 입금받은 금액만큼 받을 잔액에서 빼요.':'입력한 금액을 오늘의 저축금에 더해요.';
+  $('received').hidden=!received;
+  date.disabled=!received;
+  date.required=received;
+  date.max=date.value=today();
+  $('amountLabel').textContent=received?'입금액':'적립 금액';
+  form.querySelector('[type=submit]').textContent=received?'입금 기록하기':'적립하기';
+  amount.value='';
+  preview();
+  dialog.showModal();
+  amount.focus();
+}
+document.querySelectorAll('[data-kind]').forEach(el=>el.onclick=()=>openForm(el.dataset.kind));
+$('close').onclick=()=>dialog.close();
+amount.oninput=preview;
+form.querySelectorAll('[data-add]').forEach(el=>el.onclick=()=>{
+  const value=readAmount()+Number(el.dataset.add);
+  if(value<1e15) amount.value=String(value);
+  preview();
+});
+form.onsubmit=e=>{
+  e.preventDefault();
+  if(!dialog.open) return;
+  attempt(()=>{
+    const n=readAmount();
+    if(!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(amount.value)||!Number.isSafeInteger(n)||n<=0)
+      throw new Error('금액을 1원 이상의 숫자로 입력해 주세요.');
+    const paid=kind==='deposit';
+    const at=paid?dayForPayment(date.value):Date.now();
+    const next=paid?deposit(n,at):special(n,at);
+    selected=stamp(new Date(at));
+    dialog.close();
+    refresh(next);
+    toast(money(n)+(paid?' 입금을 기록했어요.':'을 적립했어요.'));
+  });
+};
+function dayForPayment(day) {
+  const at=new Date(day+'T00:00:00'),now=new Date();
+  at.setHours(now.getHours(),now.getMinutes(),now.getSeconds(),now.getMilliseconds());
+  return at.getTime();
+}
+window.addEventListener('storage',e=>{if(e.key!=='cozy-check-storage') attempt(()=>refresh());});
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden) attempt(()=>refresh());
+  else manageScreen();
+});
+window.addEventListener('pageshow',()=>attempt(()=>refresh()));
+attempt(()=>refresh());
+setInterval(()=>attempt(tick),200);
+
+const offlineBadge=$('offlineBadge');
+const installation=$('installation');
+offlineBadge.onclick=()=>installation.showModal();
+$('dismissHelp').onclick=()=>installation.close();
+function offlineStatus(phase,short,title,detail) {
+  offlineBadge.dataset.phase=phase;
+  offlineBadge.querySelector('span').textContent=short;
+  offlineBadge.setAttribute('aria-label',title+' · 아이폰 설치 방법');
+  $('offlineTitle').textContent=title;
+  $('offlineInfo').textContent=detail;
+  $('retrySetup').hidden=phase!=='failed';
+}
+let checkNumber=0;
+async function setupOffline() {
+  const check=++checkNumber;
+  offlineStatus('waiting','준비 중','오프라인 사용 준비 중','처음 한 번은 인터넷에 연결해 주세요.');
+  let timer;
+  try {
+    if(!navigator.serviceWorker || !window.isSecureContext) throw new Error();
+    await Promise.race([
+      (async()=>{
+        await navigator.serviceWorker.register('./sw.js');
+        const registration=await navigator.serviceWorker.ready;
+        const worker=navigator.serviceWorker.controller||registration.active;
+        const channel=new MessageChannel();
+        const present=new Promise(resolve=>channel.port1.onmessage=event=>resolve(event.data));
+        worker.postMessage('offline-check',[channel.port2]);
+        if(!await present) throw new Error();
+        channel.port1.close();
+        // A private window may allow the cache while blocking the ledger.
+        localStorage.setItem('cozy-check-storage','1');
+        localStorage.removeItem('cozy-check-storage');
+      })(),
+      new Promise((_,reject)=>{timer=setTimeout(reject,35000);})
+    ]);
+    if(check===checkNumber) offlineStatus('ready','준비 완료','오프라인 사용 준비 완료','이 기기에 앱을 저장했어요. 인터넷 없이도 타이머와 저축금 내역을 사용할 수 있어요.');
+  } catch {
+    if(check===checkNumber) offlineStatus('failed','준비 필요','오프라인 준비가 필요해요','Safari에서 인터넷에 연결한 뒤 다시 확인해 주세요. 저장 공간과 사이트 데이터 허용 여부도 확인하세요.');
+  } finally {clearTimeout(timer);}
+}
+$('retrySetup').onclick=()=>location.reload();
+navigator.serviceWorker?.addEventListener('controllerchange',setupOffline);
+setupOffline();
