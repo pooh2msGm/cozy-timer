@@ -52,6 +52,27 @@ export function totals(transactions) {
   return { earned, paid, balance: earned - paid };
 }
 
+// 백업 파일과 기기 장부에 같은 금액 및 회차 규칙을 적용한다.
+function validateLedger(transactions) {
+  const summary = totals(transactions);
+  const ids = new Set(), charged = new Set();
+  for (const tx of transactions) {
+    if (typeof tx.id !== 'string' || !tx.id.trim() || ids.has(tx.id) || !validTime(tx.at))
+      throw new Error('거래 번호가 중복되거나 날짜가 올바르지 않아요.');
+    ids.add(tx.id);
+    // 이전 무료 회차에서 발생한 연장은 기본 적립 내역 없이도 유효하다.
+    if (tx.type !== 'extension' && tx.type !== 'base') continue;
+    if (typeof tx.sessionId !== 'string' || !tx.sessionId.trim() ||
+        tx.amount !== (tx.type === 'base' ? BASE_WON : EXTRA_WON))
+      throw new Error('마사지 회차나 적립 금액이 올바르지 않아요.');
+    if (tx.type === 'base') {
+      if (charged.has(tx.sessionId)) throw new Error('같은 회차의 기본 적립이 두 번 들어 있어요.');
+      charged.add(tx.sessionId);
+    }
+  }
+  return summary;
+}
+
 export function getState() {
   let raw;
   try {
@@ -62,17 +83,8 @@ export function getState() {
   if (raw === null) return { session: null, transactions: [] };
   try {
     const state = JSON.parse(raw);
-    totals(state.transactions);
-    // 이전 버전에서 시작한 마사지는 기본 적립 내역이 없어도 유효하다.
-    const charged = new Set();
-    if (validSession(state.session) && state.transactions.every(tx => {
-      if (typeof tx.id !== 'string' || !validTime(tx.at)) return false;
-      if (tx.type === 'extension') return typeof tx.sessionId === 'string' && tx.amount === EXTRA_WON;
-      if (tx.type !== 'base') return true;
-      if (typeof tx.sessionId !== 'string' || tx.amount !== BASE_WON || charged.has(tx.sessionId)) return false;
-      charged.add(tx.sessionId);
-      return true;
-    })) return state;
+    validateLedger(state.transactions);
+    if (validSession(state.session)) return state;
   } catch {
     // 읽기에 실패했을 때 기존 기록을 빈 상태로 덮어쓰지 않는다.
   }
@@ -169,4 +181,60 @@ export function special(amount, at = Date.now()) {
 
 export function deposit(amount, at = Date.now()) {
   return record('deposit', amount, at);
+}
+
+const BACKUP_FORMAT = 'cozy-foot-massage';
+const BACKUP_VERSION = 1;
+
+// 거래내역만 옮긴다. 다른 기기의 타이머를 가져오거나 재시작하지 않는다.
+export function createBackup() {
+  const { transactions } = getState();
+  return JSON.stringify({
+    format: BACKUP_FORMAT, version: BACKUP_VERSION, createdAt: Date.now(),
+    transactions, totals: totals(transactions)
+  });
+}
+
+export function previewBackup(text) {
+  let file;
+  try {
+    file = JSON.parse(text);
+  } catch {
+    throw new Error('파일을 읽을 수 없어요. 꽁냥 발마사지에서 저장한 JSON 파일을 선택해 주세요.');
+  }
+  if (file?.format !== BACKUP_FORMAT || !validTime(file.createdAt) || !Array.isArray(file.transactions))
+    throw new Error('꽁냥 발마사지 백업 파일인지 확인해 주세요.');
+  if (file.version !== BACKUP_VERSION) throw new Error('이 버전의 백업 파일은 지원하지 않아요.');
+
+  const summary = validateLedger(file.transactions);
+  if (Object.keys(summary).some(k => file.totals?.[k] !== summary[k]))
+    throw new Error('백업 파일의 합계와 거래 금액이 일치하지 않아요.');
+
+  const current = getState().transactions;
+  const existing = new Map(current.map(tx => [tx.id, tx]));
+  const additions = [];
+  for (const {id, type, amount, at, sessionId} of file.transactions) {
+    const tx = {id, type, amount, at};
+    if (type === 'base' || type === 'extension') tx.sessionId = sessionId;
+    const previous = existing.get(id);
+    if (!previous) additions.push(tx);
+    else if (Object.keys(tx).some(k => previous[k] !== tx[k]))
+      throw new Error('같은 거래 번호에 서로 다른 기록이 있어요. 다른 백업을 선택해 주세요.');
+  }
+  return {
+    createdAt: file.createdAt, count: file.transactions.length, added: additions.length,
+    totals: summary, after: validateLedger(current.concat(additions)),
+    original: JSON.stringify(current), additions
+  };
+}
+
+export function applyBackup(preview) {
+  // 확인창이 열려 있는 동안 바뀐 타이머는 유지하고, 장부가 바뀌었으면 다시 확인한다.
+  const current = getState();
+  if (preview.original !== JSON.stringify(current.transactions))
+    throw new Error('확인 중에 거래내역이 바뀌었어요. 파일을 다시 선택해 주세요.');
+  if (!preview.additions.length) return current;
+  const transactions = current.transactions.concat(preview.additions);
+  validateLedger(transactions);
+  return save({session: current.session, transactions});
 }

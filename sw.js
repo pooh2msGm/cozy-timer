@@ -1,7 +1,7 @@
 // Only the static app shell belongs here. Personal data is kept in device storage.
 const base = self.registration.scope;
 const prefix = 'cozy-diary:' + base + ':';
-const cacheName = prefix + 'foot-v6-controls';
+const cacheName = prefix + 'foot-v7-backup';
 const assets = new Map([
   ['./', 'text/html'], ['index.html', 'text/html'],
   ['massage.css','text/css'], ['massage.js','javascript'], ['massage-core.js','javascript'],

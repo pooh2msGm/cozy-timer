@@ -1,7 +1,11 @@
-import { getState, start, pause, resume, stop as stopTimer, warn, extend, special, deposit, totals, BASE_WON, EXTRA_WON } from './massage-core.js';
+import {
+  getState, start, pause, resume, stop as stopTimer, warn, extend, special, deposit,
+  totals, BASE_WON, EXTRA_WON, createBackup, previewBackup, applyBackup
+} from './massage-core.js';
 
 const $ = id => document.getElementById(id);
 const money = n => n.toLocaleString('ko-KR')+'원';
+const records = n => n.toLocaleString('ko-KR')+'건';
 const two = n => String(n).padStart(2,'0');
 const stamp = d => [d.getFullYear(), two(d.getMonth()+1), two(d.getDate())].join('-');
 const today = () => stamp(new Date());
@@ -122,6 +126,11 @@ function ledger() {
   $('balance').textContent=$('remaining').textContent=money(overall.balance);
   $('totalEarned').textContent=money(overall.earned);
   $('totalPaid').textContent=money(overall.paid);
+  $('backupCount').textContent=records(state.transactions.length);
+  $('backupBalance').textContent=money(overall.balance);
+  $('exportBackup').disabled=!state.transactions.length;
+  $('backupHint').hidden=!state.transactions.length;
+  $('emptyHint').hidden=!!state.transactions.length;
   $('chosen').value=selected;
   $('dayLabel').textContent=dateText(selected);
   const list=state.transactions.filter(t=>stamp(new Date(t.at))===selected).reverse().sort((a,b)=>b.at-a.at);
@@ -253,6 +262,117 @@ function dayForPayment(day) {
   at.setHours(now.getHours(),now.getMinutes(),now.getSeconds(),now.getMilliseconds());
   return at.getTime();
 }
+
+// 파일은 브라우저에서만 읽고 쓴다. 사용자가 확인한 거래만 장부에 저장한다.
+const backupDialog=$('backupDialog'), backupFile=$('backupFile');
+let review=null;
+
+function backupStatus(message, error=false) {
+  $('backupStatus').textContent=message;
+  $('backupStatus').classList.toggle('error',error);
+}
+function backupMenu() {
+  review=null;
+  backupFile.value='';
+  $('backupTitle').textContent='기록 백업·복원';
+  $('backupMenu').hidden=false;
+  $('restoreReview').hidden=true;
+  backupStatus('');
+}
+$('manageBackup').onclick=()=>{
+  backupMenu();
+  backupDialog.showModal();
+};
+$('closeBackup').onclick=()=>backupDialog.close();
+backupDialog.onclose=backupMenu;
+$('cancelRestore').onclick=()=>{
+  backupMenu();
+  $('chooseBackup').focus();
+};
+
+function downloadBackup(file) {
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(file);
+  link.download=file.name;
+  backupDialog.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+}
+$('exportBackup').onclick=async()=>{
+  backupStatus('');
+  let text;
+  try { text=createBackup(); }
+  catch(e) { return backupStatus(e.message,true); }
+  try {
+    const d=new Date();
+    const name='꽁냥-발마사지-'+stamp(d)+'-'+two(d.getHours())+two(d.getMinutes())+two(d.getSeconds())+'.json';
+    const file=new File([text],name,{type:'application/json'});
+    const share={files:[file]};
+    // iOS 공유 메뉴의 ‘파일에 저장’을 우선 사용한다. JSON 공유가 안 되면 직접 다운로드한다.
+    try {
+      if(navigator.share && navigator.canShare?.(share)) {
+        await navigator.share(share);
+        return;
+      }
+    } catch(e) {
+      if(e.name==='AbortError') return;
+    }
+    downloadBackup(file);
+    backupStatus('다운로드한 파일을 확인해 주세요. 아이폰에서는 파일 앱의 다운로드 폴더를 확인하세요.');
+  } catch {
+    backupStatus('백업 파일을 만들 수 없어요. 기기의 저장 공간을 확인해 주세요.',true);
+  }
+};
+$('chooseBackup').onclick=()=>{
+  backupStatus('');
+  backupFile.value='';
+  backupFile.click();
+};
+backupFile.onchange=async()=>{
+  const file=backupFile.files[0];
+  if(!file) return;
+  if(file.size>16*1024*1024) return backupStatus('16MB 이하의 백업 파일을 선택해 주세요.',true);
+  let text;
+  try { text=await file.text(); }
+  catch { return backupStatus('파일을 열 수 없어요. 기기에 저장된 파일인지 확인해 주세요.',true); }
+  if(!backupDialog.open || backupFile.files[0]!==file) return;
+  try {
+    const plan=previewBackup(text);
+    if(!plan.added) {
+      backupStatus(plan.count?'모든 기록이 이미 있어요. 추가할 거래가 없어요.':'백업 파일에 기록이 없어요.');
+      return;
+    }
+    review=plan;
+    $('backupTitle').textContent='복원할 기록 확인';
+    $('backupDate').textContent=new Date(plan.createdAt).toLocaleString('ko-KR',{dateStyle:'long',timeStyle:'short'})+'에 만든 백업';
+    $('fileCount').textContent=records(plan.count);
+    $('skipCount').textContent=records(plan.count-plan.added);
+    $('addCount').textContent=records(plan.added);
+    $('restoredBalance').textContent=money(plan.after.balance);
+    $('applyBackup').textContent=records(plan.added)+' 복원하기';
+    $('backupMenu').hidden=true;
+    $('restoreReview').hidden=false;
+    $('cancelRestore').focus();
+  } catch(e) {
+    backupStatus(e.message,true);
+  }
+};
+$('applyBackup').onclick=()=>{
+  if(!review) return;
+  const {added}=review;
+  let updated;
+  try { updated=applyBackup(review); }
+  catch(e) {
+    backupMenu();
+    backupStatus(e.message,true);
+    return;
+  }
+  backupDialog.close();
+  refresh(updated);
+  toast('거래 '+records(added)+'을 복원했어요.');
+};
+
 window.addEventListener('storage',e=>{if(e.key!=='cozy-check-storage') attempt(()=>refresh());});
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden) attempt(()=>refresh());
