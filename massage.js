@@ -1,4 +1,4 @@
-import { getState, start, warn, extend, special, deposit, totals, BASE_WON, EXTRA_WON } from './massage-core.js';
+import { getState, start, pause, resume, stop as stopTimer, warn, extend, special, deposit, totals, BASE_WON, EXTRA_WON } from './massage-core.js';
 
 const $ = id => document.getElementById(id);
 const money = n => n.toLocaleString('ko-KR')+'원';
@@ -47,7 +47,10 @@ function announce(prime=false) {
 }
 $('voice').onclick=()=>announce();
 
-function running() { return state?.session?.endsAt>Date.now(); }
+function running() {
+  const s=state?.session;
+  return s?.endsAt>Date.now() && s.pausedAt==null && s.stoppedAt==null;
+}
 async function manageScreen(){
   if(!running()||document.hidden){
     const old=wakeLock;
@@ -74,10 +77,12 @@ function tick() {
     ledger();
   }
   const s=state.session;
-  const ms=s ? Math.max(0,s.endsAt-Date.now()) : 1200000;
+  const stopped=s?.stoppedAt!=null;
+  const paused=!stopped&&s?.pausedAt!=null;
+  const ms=!s ? 1200000 : stopped ? 0 : Math.max(0,s.endsAt-(s.pausedAt??Date.now()));
   const seconds=Math.ceil(ms/1000);
-  const active=!!s&&ms>0,urgent=active&&ms<=30000;
-  const key=[seconds,s?.id,s?.extensions].join('/');
+  const active=!!s&&ms>0,urgent=active&&!paused&&ms<=30000;
+  const key=[seconds,s?.id,s?.extensions,paused,stopped].join('/');
   if(key===lastClock) return;
   lastClock=key;
   const remaining=two(Math.floor(seconds/60))+':'+two(seconds%60);
@@ -86,16 +91,22 @@ function tick() {
   $('start').hidden=active;
   $('extend').hidden=!active;
   $('ongoing').hidden=!active;
-  $('ongoing').textContent='남은 시간 '+remaining;
+  $('ongoing').textContent=(paused?'일시정지 ':'남은 시간 ')+remaining;
+  $('extend').disabled=paused;
+  $('timerControls').hidden=!active;
+  $('timing').hidden=active;
+  $('pause').hidden=paused;
+  $('resume').hidden=!paused;
+  $('clock').classList.toggle('paused',paused);
+  if($('stopDialog').open&&(!active||$('stopDialog').dataset.session!==s.id)) $('stopDialog').close();
   $('start').querySelector('span').textContent=s?'다시 시작 · '+money(BASE_WON):'시작';
-  $('progress').style.width=(s?Math.min(100,100*ms/(s.endsAt-s.startedAt)):100)+'%';
+  $('progress').style.width=(s?Math.min(100,100*ms/(s.endsAt-s.startedAt-(s.pausedMs??0))):100)+'%';
   const count=s?.extensions??0;
   $('count').textContent='연장 '+count+'회';
   $('clock').classList.toggle('urgent',urgent);
-  $('status').textContent=!s?'기본 20분 · '+money(BASE_WON):!active?'마사지 종료':urgent?'곧 종료돼요':'마사지 중';
+  $('status').textContent=!s?'기본 20분 · '+money(BASE_WON):stopped?'마사지 정지':paused?'일시정지 중':!active?'마사지 종료':urgent?'곧 종료돼요':'마사지 중';
   $('timing').textContent=!s?'5분 연장할 때마다 500원씩 적립돼요.':
-    !active?'총 '+(20+5*count)+'분 동안 함께했어요.':
-    urgent?'지금도 5분 연장할 수 있어요.':'종료 30초 전에 음성으로 알려드려요.';
+    stopped?'정지 전 적립금은 그대로 유지돼요.':'총 '+(20+5*count)+'분 동안 함께했어요.';
   if(urgent&&!s.warned) {
     if(warn()) {
       announce();
@@ -153,6 +164,27 @@ $('extend').onclick=()=>attempt(()=>{
   refresh(extend());
   window.speechSynthesis?.cancel();
   toast('5분 연장 · '+money(EXTRA_WON)+' 적립');
+});
+$('pause').onclick=()=>attempt(()=>{
+  refresh(pause());
+  window.speechSynthesis?.cancel();
+  $('toast').textContent='';
+});
+$('resume').onclick=()=>attempt(()=>{
+  refresh(resume());
+  if(!state.session.warned) announce(true);
+});
+$('stop').onclick=()=>{
+  $('stopDialog').dataset.session=state.session.id;
+  $('stopDialog').showModal();
+};
+$('cancelStop').onclick=()=>$('stopDialog').close();
+$('confirmStop').onclick=()=>attempt(()=>{
+  $('stopDialog').close();
+  if(getState().session?.id!==$('stopDialog').dataset.session) return refresh();
+  refresh(stopTimer());
+  window.speechSynthesis?.cancel();
+  $('toast').textContent='';
 });
 function choose(value) {
   if(value>='1900-01-01'&&value<='9999-12-31') selected=value;

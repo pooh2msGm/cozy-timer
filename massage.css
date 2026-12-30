@@ -134,3 +134,22 @@ form input{width:100%;min-width:0;border-radius:14px;background:white;margin-top
 #installation #offlineInfo{background:var(--cream);padding:11px 15px;border-radius:13px;margin-top:10px}
 #retrySetup{margin-top:20px}
 @media(max-width:355px){h1{font-size:20px;gap:4px}header{gap:4px}#offlineBadge span{padding:5px 7px}}
+#timerControls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+#timerControls button{border-radius:13px;background:#f7e9cd;font-size:15px;min-height:46px}
+#timerControls svg{width:18px;height:18px}
+#timerControls #stop{background:#ffede4;color:#9d3929}
+#timerControls #resume,#clock.paused #status{background:#dcefdc;color:#215d49}
+#extend:disabled{background:#eadfd3;color:#7c604e;box-shadow:none;cursor:default;transform:none}
+#stopDialog{padding:24px 22px calc(25px + var(--safe))}
+#stopHint{font-size:15px;color:var(--muted);line-height:1.65;margin:12px 0 21px}
+#confirmStop{color:white;background:var(--red);border:none}
+#home:has(#timerControls:not([hidden])) .pair{width:min(72%,27dvh,260px)}
+@media(max-height:760px){
+ #home:has(#timerControls:not([hidden])) .pair{width:min(46%,20dvh,150px)}
+ #timerControls{margin-top:10px}
+ #timerControls button{min-height:44px}
+}
+@media(max-height:610px){
+ #home:has(#timerControls:not([hidden])) .pair{width:68px}
+ #home:has(#timerControls:not([hidden])){gap:9px}
+}

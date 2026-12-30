@@ -15,9 +15,21 @@ function validTime(value) {
 }
 
 function validSession(s) {
-  return s === null || (s && typeof s.id === 'string' && validTime(s.startedAt) &&
-    validTime(s.endsAt) && typeof s.warned === 'boolean' && Number.isSafeInteger(s.extensions) &&
-    s.extensions >= 0 && s.endsAt === s.startedAt + BASE_MS + EXTRA_MS * s.extensions);
+  if (s === null) return true;
+  if (!s || typeof s.id !== 'string' || !validTime(s.startedAt) || !validTime(s.endsAt) ||
+      typeof s.warned !== 'boolean' || !Number.isSafeInteger(s.extensions) || s.extensions < 0) return false;
+  // 예전 세션에 없는 일시정지 정보는 경과 시간 0으로 취급한다.
+  const { pausedMs = 0, pausedAt, stoppedAt } = s;
+  if (!Number.isSafeInteger(pausedMs) || pausedMs < 0 ||
+      s.endsAt !== s.startedAt + BASE_MS + EXTRA_MS * s.extensions + pausedMs) return false;
+  if (pausedAt != null) {
+    return stoppedAt == null && validTime(pausedAt) && pausedAt >= s.startedAt + pausedMs && pausedAt < s.endsAt;
+  }
+  return stoppedAt == null || (validTime(stoppedAt) && stoppedAt >= s.startedAt + pausedMs);
+}
+
+function running(s, now) {
+  return s && s.stoppedAt == null && s.pausedAt == null && now < s.endsAt;
 }
 
 function validAmount(amount) {
@@ -81,9 +93,42 @@ function save(state) {
 export function start() {
   const state = getState();
   const now = Date.now();
-  if (state.session?.endsAt > now) throw new Error('이미 마사지가 진행 중이에요.');
-  state.session = { id: newId(), startedAt: now, endsAt: now + BASE_MS, warned: false, extensions: 0 };
+  if (state.session?.pausedAt != null || running(state.session, now)) throw new Error('이미 마사지가 진행 중이에요.');
+  state.session = {
+    id: newId(), startedAt: now, endsAt: now + BASE_MS, warned: false, extensions: 0,
+    pausedAt: null, stoppedAt: null, pausedMs: 0
+  };
   state.transactions.push({ id: newId(), type: 'base', amount: BASE_WON, at: now, sessionId: state.session.id });
+  return save(state);
+}
+
+export function pause() {
+  const state = getState();
+  const now = Date.now();
+  if (!running(state.session, now)) throw new Error('진행 중인 마사지만 일시정지할 수 있어요.');
+  state.session.pausedAt = now;
+  return save(state);
+}
+
+export function resume() {
+  const state = getState();
+  const s = state.session;
+  if (s?.pausedAt == null) throw new Error('일시정지한 마사지만 이어갈 수 있어요.');
+  const elapsed = Date.now() - s.pausedAt;
+  if (elapsed < 0) throw new Error('기기 시간을 확인해 주세요.');
+  s.pausedMs = (s.pausedMs ?? 0) + elapsed;
+  s.endsAt += elapsed;
+  s.pausedAt = null;
+  return save(state);
+}
+
+export function stop() {
+  const state = getState();
+  const s = state.session;
+  const now = Date.now();
+  if (s?.pausedAt == null && !running(s, now)) throw new Error('종료할 마사지가 없어요.');
+  s.pausedAt = null;
+  s.stoppedAt = now;
   return save(state);
 }
 
@@ -91,9 +136,8 @@ export function start() {
 export function warn() {
   const state = getState();
   const s = state.session;
-  if (!s || s.warned) return false;
-  const remaining = s.endsAt - Date.now();
-  if (remaining <= 0 || remaining > NOTICE_MS) return false;
+  const now = Date.now();
+  if (!running(s, now) || s.warned || s.endsAt - now > NOTICE_MS) return false;
   s.warned = true;
   save(state);
   return true;
@@ -103,7 +147,7 @@ export function extend() {
   const state = getState();
   const s = state.session;
   const now = Date.now();
-  if (!s || now >= s.endsAt) throw new Error('마사지가 진행 중일 때만 연장할 수 있어요.');
+  if (!running(s, now)) throw new Error('마사지가 진행 중일 때만 연장할 수 있어요.');
   s.endsAt += EXTRA_MS;
   s.extensions++;
   s.warned = false;
